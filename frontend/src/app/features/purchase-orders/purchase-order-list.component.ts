@@ -1,699 +1,389 @@
-import { Component, OnInit, ChangeDetectorRef } from '@angular/core';
+import {
+  AfterViewInit,
+  ChangeDetectorRef,
+  Component,
+  ElementRef,
+  OnDestroy,
+  OnInit,
+  ViewChild
+} from '@angular/core';
 import { CommonModule } from '@angular/common';
-import { FormBuilder, FormGroup, FormsModule, ReactiveFormsModule, Validators } from '@angular/forms';
-import { PurchaseOrderService } from '../../core/services/purchase-order.service';
-import { SupplierService } from '../../core/services/supplier.service';
-import { RequisitionService } from '../../core/services/requisition.service';
-import { QuotationService } from '../../core/services/quotation.service';
-import { PurchaseOrder, PurchaseOrderRequest } from '../../core/models/purchase-order.model';
-import { Supplier } from '../../core/models/supplier.model';
-import { PurchaseRequisition } from '../../core/models/requisition.model';
-import { StatusBadgeComponent } from '../../shared/components/status-badge/status-badge.component';
-import { AlertBannerComponent } from '../../shared/components/alert-banner/alert-banner.component';
-import { ConfirmDialogComponent } from '../../shared/components/confirm-dialog/confirm-dialog.component';
+import { FormsModule } from '@angular/forms';
+import { Chart, registerables } from 'chart.js';
+import { Subscription } from 'rxjs';
+import {
+  LocalProcurementService,
+  LocalPurchaseOrder,
+  NewPurchaseOrderInput,
+  PROCUREMENT_CATEGORIES,
+  ProcurementCategory,
+  PurchaseOrderStatus
+} from '../../core/services/local-procurement.service';
+
+Chart.register(...registerables);
+
+const MONTH_LABELS = [
+  'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+  'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'
+];
 
 @Component({
   selector: 'app-purchase-order-list',
   standalone: true,
-  imports: [CommonModule, FormsModule, ReactiveFormsModule, StatusBadgeComponent, AlertBannerComponent, ConfirmDialogComponent],
+  imports: [CommonModule, FormsModule],
   template: `
     <div class="purchase-orders-container">
-      <!-- Title & Action Bar -->
-      <div class="d-flex flex-wrap justify-content-between align-items-center mb-4 pb-2 border-bottom gap-2">
+      <!-- Header -->
+      <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-4 pb-2 border-bottom">
         <div>
           <h2 class="h3 fw-bold text-dark mb-1">
             <i class="bi bi-cart-check text-primary me-2"></i>Purchase Orders
           </h2>
-          <p class="text-muted small mb-0">Generate legally binding orders, track fulfillment lead times, and monitor outstanding liabilities.</p>
+          <p class="text-muted small mb-0">
+            Create purchase orders, monitor monthly spend, and manage fulfillment status in localStorage.
+          </p>
         </div>
-        <button class="btn btn-primary d-flex align-items-center gap-2 shadow-sm" (click)="openGenerateModal()">
-          <i class="bi bi-plus-circle-fill"></i> Generate Purchase Order
-        </button>
+        <span class="badge bg-primary-subtle text-primary fs-6">{{ orders.length }} Purchase Orders</span>
       </div>
 
-      <!-- Alerts -->
-      <app-alert-banner [message]="successMessage" type="success" (dismiss)="successMessage = null"></app-alert-banner>
-      <app-alert-banner [message]="errorMessage" type="error" (dismiss)="errorMessage = null"></app-alert-banner>
-
-      <!-- KPI Summary Cards -->
-      <div class="row g-3 mb-4">
-        <div class="col-sm-6 col-lg-3">
-          <div class="card border-0 shadow-sm p-3 bg-white">
-            <div class="d-flex align-items-center gap-3">
-              <div class="rounded-circle bg-primary-subtle text-primary p-3 fs-4">
-                <i class="bi bi-file-earmark-ruled"></i>
-              </div>
-              <div>
-                <div class="text-muted small fw-semibold">Total Orders</div>
-                <div class="fs-4 fw-bold text-dark">{{ orders.length }}</div>
-              </div>
-            </div>
-          </div>
+      <!-- Live Purchase Orders Chart -->
+      <div class="card shadow-sm mb-4">
+        <div class="card-header bg-white py-3 d-flex justify-content-between align-items-center">
+          <h5 class="fw-bold mb-0 text-dark">
+            <i class="bi bi-graph-up-arrow text-primary me-2"></i>Purchase Orders
+          </h5>
+          <span class="badge bg-light text-secondary border">Monthly Spend Trend (₹)</span>
         </div>
-        <div class="col-sm-6 col-lg-3">
-          <div class="card border-0 shadow-sm p-3 bg-white">
-            <div class="d-flex align-items-center gap-3">
-              <div class="rounded-circle bg-warning-subtle text-warning-emphasis p-3 fs-4">
-                <i class="bi bi-clock-history"></i>
-              </div>
-              <div>
-                <div class="text-muted small fw-semibold">Open Orders</div>
-                <div class="fs-4 fw-bold text-dark">{{ openOrdersCount }}</div>
-              </div>
-            </div>
-          </div>
-        </div>
-        <div class="col-sm-6 col-lg-3">
-          <div class="card border-0 shadow-sm p-3 bg-white">
-            <div class="d-flex align-items-center gap-3">
-              <div class="rounded-circle bg-success-subtle text-success p-3 fs-4">
-                <i class="bi bi-check2-circle"></i>
-              </div>
-              <div>
-                <div class="text-muted small fw-semibold">Delivered Orders</div>
-                <div class="fs-4 fw-bold text-dark">{{ deliveredOrdersCount }}</div>
-              </div>
-            </div>
-          </div>
-        </div>
-        <div class="col-sm-6 col-lg-3">
-          <div class="card border-0 shadow-sm p-3 bg-white">
-            <div class="d-flex align-items-center gap-3">
-              <div class="rounded-circle bg-info-subtle text-info p-3 fs-4">
-                <i class="bi bi-cash-stack"></i>
-              </div>
-              <div>
-                <div class="text-muted small fw-semibold">Outstanding Value</div>
-                <div class="fs-5 fw-bold text-dark font-monospace">₹{{ outstandingValue | number:'1.2-2' }}</div>
-              </div>
-            </div>
+        <div class="card-body">
+          <div class="chart-wrapper">
+            <canvas #poChartCanvas></canvas>
           </div>
         </div>
       </div>
 
-      <!-- Filters -->
-      <div class="card mb-4 shadow-sm border-0 bg-light">
-        <div class="card-body py-3">
-          <div class="row g-2 align-items-center">
+      <!-- Add Purchase Order Form -->
+      <div class="card shadow-sm mb-4">
+        <div class="card-header bg-white py-3">
+          <h5 class="fw-bold mb-0 text-dark">
+            <i class="bi bi-plus-circle-fill text-primary me-2"></i>Add New Purchase Order
+          </h5>
+        </div>
+        <div class="card-body">
+          <form (ngSubmit)="onAddOrder()" #poForm="ngForm" class="row g-3">
             <div class="col-12 col-md-4">
-              <label class="form-label small text-muted mb-1">Filter by Status</label>
-              <select class="form-select" [(ngModel)]="statusFilter" (change)="loadPurchaseOrders()">
-                <option value="">All PO Statuses</option>
-                <option value="Open">Open</option>
-                <option value="Delivered">Delivered</option>
-                <option value="Cancelled">Cancelled</option>
+              <label class="form-label small fw-semibold">Supplier</label>
+              <input
+                type="text"
+                name="supplier"
+                class="form-control form-control-sm"
+                list="poSupplierOptions"
+                [(ngModel)]="newOrder.supplier"
+                placeholder="Select or enter supplier"
+                required
+              />
+              <datalist id="poSupplierOptions">
+                <option *ngFor="let s of supplierOptions" [value]="s"></option>
+              </datalist>
+            </div>
+            <div class="col-12 col-md-4">
+              <label class="form-label small fw-semibold">Product</label>
+              <input
+                type="text"
+                name="product"
+                class="form-control form-control-sm"
+                list="poProductOptions"
+                [(ngModel)]="newOrder.product"
+                placeholder="Select or enter product"
+                required
+              />
+              <datalist id="poProductOptions">
+                <option *ngFor="let p of productOptions" [value]="p"></option>
+              </datalist>
+            </div>
+            <div class="col-12 col-md-4">
+              <label class="form-label small fw-semibold">Category</label>
+              <select
+                name="category"
+                class="form-select form-select-sm"
+                [(ngModel)]="newOrder.category"
+                required
+              >
+                <option *ngFor="let cat of categories" [value]="cat">{{ cat }}</option>
               </select>
             </div>
-            <div class="col-12 col-md-5">
-              <label class="form-label small text-muted mb-1">Filter by Supplier</label>
-              <select class="form-select" [(ngModel)]="supplierFilterId" (change)="loadPurchaseOrders()">
-                <option value="">All Suppliers</option>
-                <option *ngFor="let s of suppliers" [value]="s.supplierId">
-                  {{ s.supplierCode }} - {{ s.companyName }}
-                </option>
+            <div class="col-6 col-md-2">
+              <label class="form-label small fw-semibold">Quantity</label>
+              <input
+                type="number"
+                name="quantity"
+                min="1"
+                class="form-control form-control-sm"
+                [(ngModel)]="newOrder.quantity"
+                required
+              />
+            </div>
+            <div class="col-6 col-md-3">
+              <label class="form-label small fw-semibold">Unit Price (₹)</label>
+              <input
+                type="number"
+                name="unitPrice"
+                min="0"
+                step="0.01"
+                class="form-control form-control-sm"
+                [(ngModel)]="newOrder.unitPrice"
+                required
+              />
+            </div>
+            <div class="col-6 col-md-3">
+              <label class="form-label small fw-semibold">Order Date</label>
+              <input
+                type="date"
+                name="orderDate"
+                class="form-control form-control-sm"
+                [(ngModel)]="newOrder.orderDate"
+                required
+              />
+            </div>
+            <div class="col-6 col-md-2">
+              <label class="form-label small fw-semibold">Status</label>
+              <select
+                name="status"
+                class="form-select form-select-sm"
+                [(ngModel)]="newOrder.status"
+                required
+              >
+                <option *ngFor="let st of statuses" [value]="st">{{ st }}</option>
               </select>
             </div>
-            <div class="col-12 col-md-3 d-flex align-items-end gap-2">
-              <button class="btn btn-secondary flex-grow-1" (click)="loadPurchaseOrders()">Apply</button>
-              <button class="btn btn-outline-secondary" (click)="resetFilters()" title="Reset Filters">
-                <i class="bi bi-arrow-counterclockwise"></i>
+            <div class="col-12 col-md-2 d-flex align-items-end">
+              <button
+                type="submit"
+                class="btn btn-primary btn-sm w-100 fw-semibold"
+                [disabled]="!poForm.form.valid"
+              >
+                <i class="bi bi-plus-lg me-1"></i>Add PO
               </button>
             </div>
-          </div>
+          </form>
         </div>
       </div>
 
-      <!-- Loading State -->
-      <div *ngIf="isLoading" class="text-center py-5">
-        <div class="spinner-border text-primary" role="status"></div>
-        <p class="text-muted small mt-2">Loading purchase orders...</p>
-      </div>
-
-      <!-- Purchase Orders Table -->
-      <div *ngIf="!isLoading" class="card shadow-sm border-0">
+      <!-- Filter & Table -->
+      <div class="card shadow-sm">
+        <div class="card-header bg-white py-3 d-flex flex-wrap justify-content-between align-items-center gap-2">
+          <h5 class="fw-bold mb-0 text-dark">Purchase Orders Register</h5>
+          <div class="d-flex flex-wrap gap-2">
+            <select class="form-select form-select-sm w-auto" [(ngModel)]="categoryFilter">
+              <option value="ALL">All Categories</option>
+              <option *ngFor="let cat of categories" [value]="cat">{{ cat }}</option>
+            </select>
+            <select class="form-select form-select-sm w-auto" [(ngModel)]="statusFilter">
+              <option value="ALL">All Statuses</option>
+              <option *ngFor="let st of statuses" [value]="st">{{ st }}</option>
+            </select>
+          </div>
+        </div>
         <div class="table-responsive">
           <table class="table table-hover align-middle mb-0">
             <thead class="table-light">
               <tr>
-                <th scope="col" style="width: 140px;">PO #</th>
-                <th scope="col">Supplier</th>
-                <th scope="col">Requisition</th>
-                <th scope="col">Order Date</th>
-                <th scope="col">Expected Delivery</th>
-                <th scope="col" class="text-end">Total Amount</th>
-                <th scope="col" class="text-center">Status</th>
-                <th scope="col" class="text-end" style="width: 200px;">Actions</th>
+                <th class="small text-uppercase text-muted">PO #</th>
+                <th class="small text-uppercase text-muted">Supplier</th>
+                <th class="small text-uppercase text-muted">Product</th>
+                <th class="small text-uppercase text-muted">Category</th>
+                <th class="small text-uppercase text-muted text-end">Qty</th>
+                <th class="small text-uppercase text-muted text-end">Unit Price</th>
+                <th class="small text-uppercase text-muted text-end">Total Amount</th>
+                <th class="small text-uppercase text-muted">Order Date</th>
+                <th class="small text-uppercase text-muted">Status</th>
+                <th class="small text-uppercase text-muted text-center">Action</th>
               </tr>
             </thead>
             <tbody>
-              <tr *ngFor="let po of orders">
+              <tr *ngFor="let po of filteredOrders">
+                <td class="fw-semibold text-primary text-nowrap">{{ po.poNumber }}</td>
+                <td>{{ po.supplier }}</td>
+                <td>{{ po.product }}</td>
+                <td><span class="badge bg-light text-dark border">{{ po.category }}</span></td>
+                <td class="text-end">{{ po.quantity }}</td>
+                <td class="text-end text-nowrap">₹{{ po.unitPrice | number:'1.2-2' }}</td>
+                <td class="text-end fw-semibold text-nowrap">₹{{ po.totalAmount | number:'1.2-2' }}</td>
+                <td class="text-muted small text-nowrap">{{ po.orderDate }}</td>
                 <td>
-                  <span class="badge bg-primary-subtle text-primary border font-monospace fw-bold">{{ po.poNumber }}</span>
-                </td>
-                <td>
-                  <div class="fw-semibold text-dark">{{ po.supplier?.companyName }}</div>
-                  <small class="text-muted font-monospace">{{ po.supplier?.supplierCode }}</small>
-                </td>
-                <td>
-                  <div class="fw-semibold text-dark">{{ po.purchaseRequisition?.requestNumber }}</div>
-                  <small class="text-muted">{{ po.purchaseRequisition?.department }}</small>
-                </td>
-                <td>{{ po.orderDate | date:'mediumDate' }}</td>
-                <td>
-                  <div [ngClass]="getDeliveryUrgencyClass(po)">
-                    <i class="bi me-1" [ngClass]="getDeliveryUrgencyIcon(po)"></i>
-                    {{ po.expectedDeliveryDate | date:'mediumDate' }}
-                  </div>
-                  <small *ngIf="isOverdue(po)" class="badge bg-danger-subtle text-danger border">Overdue</small>
-                </td>
-                <td class="text-end font-monospace fw-bold text-dark fs-6">
-                  ₹{{ po.totalAmount | number:'1.2-2' }}
+                  <span class="badge" [ngClass]="getStatusBadgeClass(po.status)">{{ po.status }}</span>
                 </td>
                 <td class="text-center">
-                  <app-status-badge [status]="po.status"></app-status-badge>
-                </td>
-                <td class="text-end">
-                  <div class="btn-group btn-group-sm">
-                    <button class="btn btn-outline-secondary" (click)="openViewModal(po)" title="View PO Details">
-                      <i class="bi bi-eye"></i>
-                    </button>
-                    <button class="btn btn-outline-primary" (click)="openEditModal(po)" title="Edit Order" [disabled]="po.status === 'Delivered'">
-                      <i class="bi bi-pencil"></i>
-                    </button>
-                    <!-- Quick Status Updates -->
-                    <button *ngIf="po.status === 'Open'" class="btn btn-outline-success" (click)="updateStatus(po, 'Delivered')" title="Mark as Delivered">
-                      <i class="bi bi-check-circle"></i>
-                    </button>
-                    <button *ngIf="po.status === 'Open'" class="btn btn-outline-warning" (click)="updateStatus(po, 'Cancelled')" title="Cancel Order">
-                      <i class="bi bi-slash-circle"></i>
-                    </button>
-                    <button class="btn btn-outline-danger" (click)="promptDelete(po)" title="Delete Order">
-                      <i class="bi bi-trash"></i>
-                    </button>
-                  </div>
+                  <button
+                    type="button"
+                    class="btn btn-outline-danger btn-sm"
+                    title="Delete purchase order"
+                    (click)="deleteOrder(po.id)"
+                  >
+                    <i class="bi bi-trash"></i>
+                  </button>
                 </td>
               </tr>
-              <tr *ngIf="orders.length === 0">
-                <td colspan="8" class="text-center py-5 text-muted">
-                  <i class="bi bi-inbox fs-1 d-block mb-2 text-secondary"></i>
-                  No purchase orders found matching your filter criteria.
-                </td>
+              <tr *ngIf="filteredOrders.length === 0">
+                <td colspan="10" class="text-center py-4 text-muted">No purchase orders match the current filter.</td>
               </tr>
             </tbody>
           </table>
         </div>
       </div>
-
-      <!-- Generate / Edit PO Modal -->
-      <div *ngIf="isFormModalOpen" class="modal fade show d-block" tabindex="-1" style="background: rgba(15, 23, 42, 0.65);" role="dialog">
-        <div class="modal-dialog modal-lg modal-dialog-centered">
-          <div class="modal-content border-0 shadow">
-            <div class="modal-header bg-dark-navy text-white">
-              <h5 class="modal-title d-flex align-items-center gap-2">
-                <i class="bi" [ngClass]="isEditing ? 'bi-pencil-square' : 'bi-plus-circle'"></i>
-                {{ isEditing ? 'Edit Purchase Order: ' + currentPoNumber : 'Generate Purchase Order' }}
-              </h5>
-              <button type="button" class="btn-close btn-close-white" (click)="closeFormModal()"></button>
-            </div>
-            <form [formGroup]="poForm" (ngSubmit)="savePurchaseOrder()">
-              <div class="modal-body py-4">
-                <div class="row g-3">
-                  <div class="col-md-6">
-                    <label class="form-label small fw-semibold">PO Number <span class="text-danger">*</span></label>
-                    <input type="text" class="form-control font-monospace" formControlName="poNumber"
-                           [class.is-invalid]="f['poNumber'].touched && f['poNumber'].invalid" />
-                    <div class="invalid-feedback" *ngIf="f['poNumber'].errors?.['required']">PO number is required.</div>
-                  </div>
-                  <div class="col-md-6">
-                    <label class="form-label small fw-semibold">Status <span class="text-danger">*</span></label>
-                    <select class="form-select" formControlName="status">
-                      <option value="Open">Open</option>
-                      <option value="Delivered">Delivered</option>
-                      <option value="Cancelled">Cancelled</option>
-                    </select>
-                  </div>
-
-                  <div class="col-md-6">
-                    <label class="form-label small fw-semibold">Select Supplier <span class="text-danger">*</span></label>
-                    <select class="form-select" formControlName="supplierId"
-                            [class.is-invalid]="f['supplierId'].touched && f['supplierId'].invalid">
-                      <option value="">-- Choose Supplier --</option>
-                      <option *ngFor="let s of suppliers" [value]="s.supplierId">
-                        {{ s.supplierCode }} - {{ s.companyName }}
-                      </option>
-                    </select>
-                    <div class="invalid-feedback" *ngIf="f['supplierId'].errors?.['required']">Supplier is required.</div>
-                  </div>
-
-                  <div class="col-md-6">
-                    <label class="form-label small fw-semibold">Target Purchase Requisition <span class="text-danger">*</span></label>
-                    <select class="form-select" formControlName="requisitionId" (change)="onRequisitionSelect($event)"
-                            [class.is-invalid]="f['requisitionId'].touched && f['requisitionId'].invalid">
-                      <option value="">-- Choose Requisition --</option>
-                      <option *ngFor="let req of requisitions" [value]="req.requisitionId">
-                        {{ req.requestNumber }} - {{ req.department }}
-                      </option>
-                    </select>
-                    <div class="invalid-feedback" *ngIf="f['requisitionId'].errors?.['required']">Requisition is required.</div>
-                  </div>
-
-                  <div class="col-md-6">
-                    <label class="form-label small fw-semibold">Order Date <span class="text-danger">*</span></label>
-                    <input type="date" class="form-control" formControlName="orderDate"
-                           [class.is-invalid]="f['orderDate'].touched && f['orderDate'].invalid" />
-                    <div class="invalid-feedback" *ngIf="f['orderDate'].errors?.['required']">Order date is required.</div>
-                  </div>
-
-                  <div class="col-md-6">
-                    <label class="form-label small fw-semibold">Expected Delivery Date <span class="text-danger">*</span></label>
-                    <input type="date" class="form-control" formControlName="expectedDeliveryDate"
-                           [class.is-invalid]="f['expectedDeliveryDate'].touched && f['expectedDeliveryDate'].invalid" />
-                    <div class="invalid-feedback" *ngIf="f['expectedDeliveryDate'].errors?.['required']">Expected delivery date is required.</div>
-                  </div>
-
-                  <div class="col-12">
-                    <label class="form-label small fw-semibold">Total Order Amount (₹) <span class="text-danger">*</span></label>
-                    <input type="number" step="0.01" min="0" class="form-control font-monospace fs-5" formControlName="totalAmount" placeholder="0.00"
-                           [class.is-invalid]="f['totalAmount'].touched && f['totalAmount'].invalid" />
-                    <div class="invalid-feedback" *ngIf="f['totalAmount'].errors?.['required']">Total amount is required.</div>
-                    <div class="invalid-feedback" *ngIf="f['totalAmount'].errors?.['min']">Amount cannot be negative.</div>
-                    <small class="text-muted">Total value agreed with vendor. Auto-calculated if an accepted quote or requisition items exist.</small>
-                  </div>
-                </div>
-              </div>
-              <div class="modal-footer bg-light">
-                <button type="button" class="btn btn-secondary" (click)="closeFormModal()">Cancel</button>
-                <button type="submit" class="btn btn-primary" [disabled]="poForm.invalid || isSaving">
-                  <span *ngIf="isSaving" class="spinner-border spinner-border-sm me-1"></span>
-                  {{ isEditing ? 'Save Changes' : 'Generate Order' }}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      </div>
-
-      <!-- View Details Modal -->
-      <div *ngIf="isViewModalOpen && selectedPo" class="modal fade show d-block" tabindex="-1" style="background: rgba(15, 23, 42, 0.65);" role="dialog">
-        <div class="modal-dialog modal-lg modal-dialog-centered">
-          <div class="modal-content border-0 shadow">
-            <div class="modal-header bg-dark-navy text-white">
-              <h5 class="modal-title d-flex align-items-center gap-2">
-                <i class="bi bi-cart-check"></i> Purchase Order Details: {{ selectedPo.poNumber }}
-              </h5>
-              <button type="button" class="btn-close btn-close-white" (click)="isViewModalOpen = false"></button>
-            </div>
-            <div class="modal-body py-4">
-              <div class="row g-3 mb-4 p-3 bg-light rounded border">
-                <div class="col-sm-6 col-md-4">
-                  <div class="text-muted small">Supplier</div>
-                  <div class="fw-bold text-dark">{{ selectedPo.supplier?.companyName }}</div>
-                  <div class="small text-muted font-monospace">{{ selectedPo.supplier?.supplierCode }}</div>
-                </div>
-                <div class="col-sm-6 col-md-4">
-                  <div class="text-muted small">Requisition</div>
-                  <div class="fw-bold text-dark">{{ selectedPo.purchaseRequisition?.requestNumber }}</div>
-                  <div class="small text-muted">{{ selectedPo.purchaseRequisition?.department }}</div>
-                </div>
-                <div class="col-sm-6 col-md-4">
-                  <div class="text-muted small">Status</div>
-                  <app-status-badge [status]="selectedPo.status"></app-status-badge>
-                </div>
-                <div class="col-sm-6 col-md-4">
-                  <div class="text-muted small">Order Date</div>
-                  <div class="fw-bold text-dark">{{ selectedPo.orderDate | date:'mediumDate' }}</div>
-                </div>
-                <div class="col-sm-6 col-md-4">
-                  <div class="text-muted small">Expected Delivery Date</div>
-                  <div class="fw-bold" [ngClass]="getDeliveryUrgencyClass(selectedPo)">
-                    {{ selectedPo.expectedDeliveryDate | date:'mediumDate' }}
-                  </div>
-                </div>
-                <div class="col-sm-6 col-md-4">
-                  <div class="text-muted small">Total Committed Amount</div>
-                  <div class="fs-5 fw-bold text-primary font-monospace">₹{{ selectedPo.totalAmount | number:'1.2-2' }}</div>
-                </div>
-              </div>
-
-              <!-- Supplier Contact Card -->
-              <div class="card border mb-3">
-                <div class="card-header bg-light py-2">
-                  <h6 class="mb-0 fw-semibold text-dark"><i class="bi bi-building me-2"></i>Vendor Fulfillment Details</h6>
-                </div>
-                <div class="card-body py-2">
-                  <div class="row">
-                    <div class="col-md-4">
-                      <span class="text-muted small">Contact Person:</span>
-                      <div class="fw-semibold">{{ selectedPo.supplier?.contactPerson || 'N/A' }}</div>
-                    </div>
-                    <div class="col-md-4">
-                      <span class="text-muted small">Email:</span>
-                      <div>{{ selectedPo.supplier?.email || 'N/A' }}</div>
-                    </div>
-                    <div class="col-md-4">
-                      <span class="text-muted small">Phone:</span>
-                      <div>{{ selectedPo.supplier?.phone || 'N/A' }}</div>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </div>
-            <div class="modal-footer bg-light">
-              <button type="button" class="btn btn-secondary" (click)="isViewModalOpen = false">Close</button>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <!-- Delete Confirmation Dialog -->
-      <app-confirm-dialog
-        [isOpen]="isDeleteDialogOpen"
-        [title]="'Delete Purchase Order'"
-        [message]="deleteConfirmMessage"
-        [confirmText]="'Delete Order'"
-        [isDanger]="true"
-        (confirm)="confirmDelete()"
-        (cancel)="isDeleteDialogOpen = false">
-      </app-confirm-dialog>
     </div>
-  `
+  `,
+  styles: [`
+    .chart-wrapper { position: relative; height: 260px; width: 100%; }
+  `]
 })
-export class PurchaseOrderListComponent implements OnInit {
-  orders: PurchaseOrder[] = [];
-  suppliers: Supplier[] = [];
-  requisitions: PurchaseRequisition[] = [];
+export class PurchaseOrderListComponent implements OnInit, AfterViewInit, OnDestroy {
+  @ViewChild('poChartCanvas') chartCanvas?: ElementRef<HTMLCanvasElement>;
 
-  statusFilter = '';
-  supplierFilterId: string | number = '';
-  isLoading = false;
-  isSaving = false;
+  orders: LocalPurchaseOrder[] = [];
+  supplierOptions: string[] = [];
+  productOptions: string[] = [];
+  categoryFilter: 'ALL' | ProcurementCategory = 'ALL';
+  statusFilter: 'ALL' | PurchaseOrderStatus = 'ALL';
 
-  successMessage: string | null = null;
-  errorMessage: string | null = null;
+  readonly categories = PROCUREMENT_CATEGORIES;
+  readonly statuses: PurchaseOrderStatus[] = [
+    'Pending',
+    'Approved',
+    'Ordered',
+    'Received',
+    'Cancelled'
+  ];
+  newOrder: NewPurchaseOrderInput = this.createEmptyForm();
 
-  // Form Modal
-  isFormModalOpen = false;
-  isEditing = false;
-  currentPoId: number | null = null;
-  currentPoNumber = '';
-  poForm!: FormGroup;
-
-  // View Details Modal
-  isViewModalOpen = false;
-  selectedPo: PurchaseOrder | null = null;
-
-  // Delete Dialog
-  isDeleteDialogOpen = false;
-  poToDelete: PurchaseOrder | null = null;
+  private subscription?: Subscription;
+  private chart?: Chart;
+  private viewInitialized = false;
 
   constructor(
-    private fb: FormBuilder,
-    private poService: PurchaseOrderService,
-    private supplierService: SupplierService,
-    private requisitionService: RequisitionService,
-    private quotationService: QuotationService,
+    private localProcurementService: LocalProcurementService,
     private cdr: ChangeDetectorRef
   ) {}
 
-  ngOnInit(): void {
-    this.initForm();
-    this.loadPurchaseOrders();
-    this.loadSuppliers();
-    this.loadRequisitions();
-  }
-
-  get f() {
-    return this.poForm.controls;
-  }
-
-  get openOrdersCount(): number {
-    return this.orders.filter(o => o.status === 'Open').length;
-  }
-
-  get deliveredOrdersCount(): number {
-    return this.orders.filter(o => o.status === 'Delivered').length;
-  }
-
-  get outstandingValue(): number {
-    return this.orders
-      .filter(o => o.status === 'Open')
-      .reduce((sum, o) => sum + (o.totalAmount || 0), 0);
-  }
-
-  get deleteConfirmMessage(): string {
-    const num = this.poToDelete?.poNumber || '';
-    return 'Are you sure you want to delete purchase order ' + num + '? This action cannot be undone.';
-  }
-
-  initForm(): void {
-    this.poForm = this.fb.group({
-      poNumber: ['', [Validators.required]],
-      supplierId: ['', [Validators.required]],
-      requisitionId: ['', [Validators.required]],
-      orderDate: [new Date().toISOString().substring(0, 10), [Validators.required]],
-      expectedDeliveryDate: ['', [Validators.required]],
-      totalAmount: ['', [Validators.required, Validators.min(0)]],
-      status: ['Open', [Validators.required]]
+  get filteredOrders(): LocalPurchaseOrder[] {
+    return this.orders.filter((po) => {
+      const matchesCat = this.categoryFilter === 'ALL' || po.category === this.categoryFilter;
+      const matchesStatus = this.statusFilter === 'ALL' || po.status === this.statusFilter;
+      return matchesCat && matchesStatus;
     });
   }
 
-  loadPurchaseOrders(): void {
-    this.isLoading = true;
-    if (this.supplierFilterId) {
-      this.poService.getPurchaseOrdersBySupplier(Number(this.supplierFilterId)).subscribe({
-        next: (data) => {
-          if (this.statusFilter) {
-            this.orders = data.filter(o => o.status?.toLowerCase() === this.statusFilter.toLowerCase());
-          } else {
-            this.orders = data;
-          }
-          this.isLoading = false;
-          this.cdr.detectChanges();
-        },
-        error: (err) => {
-          this.errorMessage = err.error?.message || 'Failed to load purchase orders.';
-          this.isLoading = false;
-          this.cdr.detectChanges();
-        }
-      });
-    } else {
-      this.poService.getPurchaseOrders(this.statusFilter).subscribe({
-        next: (data) => {
-          this.orders = data;
-          this.isLoading = false;
-          this.cdr.detectChanges();
-        },
-        error: (err) => {
-          this.errorMessage = err.error?.message || 'Failed to load purchase orders.';
-          this.isLoading = false;
-          this.cdr.detectChanges();
-        }
-      });
+  ngOnInit(): void {
+    this.subscription = this.localProcurementService.state$.subscribe((state) => {
+      this.orders = state.purchaseOrders;
+      this.supplierOptions = state.suppliers.map((s) => s.name);
+      this.productOptions = state.products.map((p) => p.name);
+      if (this.viewInitialized) {
+        this.renderChart();
+      }
+      this.cdr.markForCheck();
+    });
+  }
+
+  ngAfterViewInit(): void {
+    this.viewInitialized = true;
+    this.renderChart();
+  }
+
+  ngOnDestroy(): void {
+    this.subscription?.unsubscribe();
+    this.chart?.destroy();
+  }
+
+  onAddOrder(): void {
+    if (!this.newOrder.supplier.trim() || !this.newOrder.product.trim()) {
+      return;
+    }
+    this.localProcurementService.addPurchaseOrder(this.newOrder);
+    this.newOrder = this.createEmptyForm();
+  }
+
+  deleteOrder(id: number): void {
+    this.localProcurementService.deletePurchaseOrder(id);
+  }
+
+  getStatusBadgeClass(status: PurchaseOrderStatus): string {
+    switch (status) {
+      case 'Received':
+        return 'bg-success-subtle text-success';
+      case 'Approved':
+        return 'bg-primary-subtle text-primary';
+      case 'Ordered':
+        return 'bg-info-subtle text-info-emphasis';
+      case 'Pending':
+        return 'bg-warning-subtle text-warning-emphasis';
+      case 'Cancelled':
+        return 'bg-danger-subtle text-danger';
     }
   }
 
-  loadSuppliers(): void {
-    this.supplierService.getSuppliers('', 'ACTIVE').subscribe({
-      next: (data) => {
-        this.suppliers = data;
-      },
-      error: () => {}
-    });
+  private createEmptyForm(): NewPurchaseOrderInput {
+    return {
+      supplier: '',
+      product: '',
+      category: 'Mechanical',
+      quantity: 1,
+      unitPrice: 1000,
+      orderDate: new Date().toISOString().split('T')[0],
+      status: 'Pending'
+    };
   }
 
-  loadRequisitions(): void {
-    this.requisitionService.getRequisitions().subscribe({
-      next: (data) => {
-        this.requisitions = data;
-      },
-      error: () => {}
-    });
-  }
-
-  resetFilters(): void {
-    this.statusFilter = '';
-    this.supplierFilterId = '';
-    this.loadPurchaseOrders();
-  }
-
-  openGenerateModal(): void {
-    this.isEditing = false;
-    this.currentPoId = null;
-    this.currentPoNumber = '';
-    this.poForm.reset({
-      poNumber: `PO-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`,
-      supplierId: '',
-      requisitionId: '',
-      orderDate: new Date().toISOString().substring(0, 10),
-      expectedDeliveryDate: new Date(Date.now() + 14 * 86400000).toISOString().substring(0, 10),
-      totalAmount: '',
-      status: 'Open'
-    });
-    this.isFormModalOpen = true;
-  }
-
-  openEditModal(po: PurchaseOrder): void {
-    this.isEditing = true;
-    this.currentPoId = po.purchaseOrderId || null;
-    this.currentPoNumber = po.poNumber;
-    this.poForm.reset({
-      poNumber: po.poNumber,
-      supplierId: po.supplier?.supplierId || '',
-      requisitionId: po.purchaseRequisition?.requisitionId || '',
-      orderDate: po.orderDate,
-      expectedDeliveryDate: po.expectedDeliveryDate,
-      totalAmount: po.totalAmount,
-      status: po.status
-    });
-    this.isFormModalOpen = true;
-  }
-
-  closeFormModal(): void {
-    this.isFormModalOpen = false;
-    this.poForm.reset();
-  }
-
-  onRequisitionSelect(event: any): void {
-    const reqId = Number(event.target.value);
-    if (!reqId) return;
-
-    // Check if an accepted quotation exists for this requisition to auto-fill supplier & amount
-    this.quotationService.getQuotationsByRequisition(reqId).subscribe({
-      next: (quotes) => {
-        const accepted = quotes.find(q => q.status === 'Accepted');
-        if (accepted) {
-          this.poForm.patchValue({
-            supplierId: accepted.supplier?.supplierId,
-            totalAmount: accepted.quotedAmount
-          });
-          if (accepted.deliveryDays) {
-            const deliveryDate = new Date(Date.now() + accepted.deliveryDays * 86400000).toISOString().substring(0, 10);
-            this.poForm.patchValue({ expectedDeliveryDate: deliveryDate });
-          }
-        } else {
-          // If no accepted quote, compute estimated total from requisition items
-          const req = this.requisitions.find(r => r.requisitionId === reqId);
-          if (req && req.items && req.items.length > 0) {
-            const estimatedTotal = req.items.reduce((sum, it) => sum + (it.quantity * it.estimatedPrice), 0);
-            this.poForm.patchValue({ totalAmount: estimatedTotal });
-          }
-        }
-      },
-      error: () => {}
-    });
-  }
-
-  savePurchaseOrder(): void {
-    if (this.poForm.invalid) {
-      this.poForm.markAllAsTouched();
+  private renderChart(): void {
+    const canvas = this.chartCanvas?.nativeElement;
+    if (!canvas) {
       return;
     }
 
-    this.isSaving = true;
-    this.errorMessage = null;
-    this.successMessage = null;
-
-    const payload: PurchaseOrderRequest = {
-      poNumber: this.poForm.value.poNumber,
-      supplierId: Number(this.poForm.value.supplierId),
-      requisitionId: Number(this.poForm.value.requisitionId),
-      orderDate: this.poForm.value.orderDate,
-      expectedDeliveryDate: this.poForm.value.expectedDeliveryDate,
-      totalAmount: Number(this.poForm.value.totalAmount),
-      status: this.poForm.value.status
-    };
-
-    if (this.isEditing && this.currentPoId) {
-      this.poService.updatePurchaseOrder(this.currentPoId, payload).subscribe({
-        next: (updated) => {
-          this.successMessage = `Purchase order '${updated.poNumber}' updated successfully.`;
-          this.isSaving = false;
-          this.closeFormModal();
-          this.loadPurchaseOrders();
-        },
-        error: (err) => {
-          this.errorMessage = err.error?.message || 'Failed to update purchase order.';
-          this.isSaving = false;
-        }
-      });
-    } else {
-      this.poService.createPurchaseOrder(payload).subscribe({
-        next: (created) => {
-          this.successMessage = `Purchase order '${created.poNumber}' generated successfully.`;
-          this.isSaving = false;
-          this.closeFormModal();
-          this.loadPurchaseOrders();
-        },
-        error: (err) => {
-          this.errorMessage = err.error?.message || 'Failed to generate purchase order.';
-          this.isSaving = false;
-        }
-      });
+    const monthlySpend = new Array<number>(12).fill(0);
+    for (const po of this.orders) {
+      const month = Number(po.orderDate.split('-')[1]);
+      if (month >= 1 && month <= 12) {
+        monthlySpend[month - 1] += po.totalAmount;
+      }
     }
-  }
 
-  openViewModal(po: PurchaseOrder): void {
-    this.selectedPo = po;
-    this.isViewModalOpen = true;
-  }
+    if (this.chart) {
+      this.chart.data.labels = MONTH_LABELS;
+      this.chart.data.datasets[0].data = monthlySpend;
+      this.chart.update();
+      return;
+    }
 
-  updateStatus(po: PurchaseOrder, newStatus: string): void {
-    if (!po.purchaseOrderId) return;
-    this.poService.updateStatus(po.purchaseOrderId, newStatus).subscribe({
-      next: (res) => {
-        po.status = res.status;
-        this.successMessage = `Purchase order '${po.poNumber}' marked as ${res.status}.`;
-        this.cdr.detectChanges();
+    this.chart = new Chart(canvas, {
+      type: 'line',
+      data: {
+        labels: MONTH_LABELS,
+        datasets: [
+          {
+            label: 'PO Spend (₹)',
+            data: monthlySpend,
+            borderColor: '#1e3a8a',
+            backgroundColor: 'rgba(30, 58, 138, 0.12)',
+            fill: true,
+            tension: 0.3,
+            pointRadius: 4,
+            pointBackgroundColor: '#1e3a8a'
+          }
+        ]
       },
-      error: (err) => {
-        this.errorMessage = err.error?.message || 'Failed to update order status.';
-        this.cdr.detectChanges();
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        plugins: { legend: { display: false } },
+        scales: {
+          y: {
+            beginAtZero: true,
+            ticks: {
+              callback: (value) => `₹${Number(value).toLocaleString('en-IN')}`
+            }
+          }
+        }
       }
     });
-  }
-
-  promptDelete(po: PurchaseOrder): void {
-    this.poToDelete = po;
-    this.isDeleteDialogOpen = true;
-  }
-
-  confirmDelete(): void {
-    if (!this.poToDelete?.purchaseOrderId) return;
-    const id = this.poToDelete.purchaseOrderId;
-    const num = this.poToDelete.poNumber;
-    this.isDeleteDialogOpen = false;
-
-    this.poService.deletePurchaseOrder(id).subscribe({
-      next: () => {
-        this.successMessage = `Purchase order '${num}' deleted successfully.`;
-        this.loadPurchaseOrders();
-        this.cdr.detectChanges();
-      },
-      error: (err) => {
-        this.errorMessage = err.error?.message || 'Failed to delete purchase order.';
-        this.cdr.detectChanges();
-      }
-    });
-  }
-
-  isOverdue(po: PurchaseOrder): boolean {
-    if (!po.expectedDeliveryDate || po.status === 'Delivered' || po.status === 'Cancelled') return false;
-    return new Date(po.expectedDeliveryDate).getTime() < new Date().setHours(0,0,0,0);
-  }
-
-  getDeliveryUrgencyClass(po: PurchaseOrder): string {
-    if (po.status === 'Delivered') return 'text-success fw-semibold';
-    if (this.isOverdue(po)) return 'text-danger fw-bold';
-    const due = new Date(po.expectedDeliveryDate).getTime();
-    const now = new Date().getTime();
-    const diffDays = (due - now) / (1000 * 3600 * 24);
-    if (diffDays <= 3) return 'text-warning-emphasis fw-semibold';
-    return 'text-dark';
-  }
-
-  getDeliveryUrgencyIcon(po: PurchaseOrder): string {
-    if (po.status === 'Delivered') return 'bi-check-circle-fill text-success';
-    if (this.isOverdue(po)) return 'bi-exclamation-octagon-fill text-danger';
-    return 'bi-calendar-event text-secondary';
   }
 }

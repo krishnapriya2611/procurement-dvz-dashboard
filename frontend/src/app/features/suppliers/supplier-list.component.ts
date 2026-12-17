@@ -1,434 +1,369 @@
-import { Component, OnInit, ChangeDetectorRef } from '@angular/core';
+import {
+  AfterViewInit,
+  ChangeDetectorRef,
+  Component,
+  ElementRef,
+  OnDestroy,
+  OnInit,
+  ViewChild
+} from '@angular/core';
 import { CommonModule } from '@angular/common';
-import { FormBuilder, FormGroup, FormsModule, ReactiveFormsModule, Validators } from '@angular/forms';
-import { SupplierService } from '../../core/services/supplier.service';
-import { Supplier } from '../../core/models/supplier.model';
-import { StatusBadgeComponent } from '../../shared/components/status-badge/status-badge.component';
-import { AlertBannerComponent } from '../../shared/components/alert-banner/alert-banner.component';
-import { ConfirmDialogComponent } from '../../shared/components/confirm-dialog/confirm-dialog.component';
+import { FormsModule } from '@angular/forms';
+import { Chart, registerables } from 'chart.js';
+import { Subscription } from 'rxjs';
+import {
+  LocalProcurementService,
+  LocalSupplier,
+  NewSupplierInput,
+  PROCUREMENT_CATEGORIES,
+  ProcurementCategory,
+  SupplierStatus
+} from '../../core/services/local-procurement.service';
+
+Chart.register(...registerables);
 
 @Component({
   selector: 'app-supplier-list',
   standalone: true,
-  imports: [CommonModule, FormsModule, ReactiveFormsModule, StatusBadgeComponent, AlertBannerComponent, ConfirmDialogComponent],
+  imports: [CommonModule, FormsModule],
   template: `
     <div class="suppliers-container">
-      <!-- Title & Action Bar -->
-      <div class="d-flex flex-wrap justify-content-between align-items-center mb-4 pb-2 border-bottom gap-2">
+      <!-- Header -->
+      <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-4 pb-2 border-bottom">
         <div>
           <h2 class="h3 fw-bold text-dark mb-1">
-            <i class="bi bi-building text-primary me-2"></i>Suppliers Master
+            <i class="bi bi-building text-primary me-2"></i>Suppliers
           </h2>
-          <p class="text-muted small mb-0">Manage verified vendor profiles, contact personnel, and operational statuses.</p>
+          <p class="text-muted small mb-0">
+            Manage verified vendors, ratings, categories, and operational status in standalone localStorage.
+          </p>
         </div>
-        <button class="btn btn-primary d-flex align-items-center gap-2 shadow-sm" (click)="openAddModal()">
-          <i class="bi bi-plus-circle-fill"></i> Add New Supplier
-        </button>
+        <span class="badge bg-primary-subtle text-primary fs-6">{{ suppliers.length }} Suppliers</span>
       </div>
 
-      <!-- Notification Alerts -->
-      <app-alert-banner [message]="successMessage" type="success" (dismiss)="successMessage = null"></app-alert-banner>
-      <app-alert-banner [message]="errorMessage" type="error" (dismiss)="errorMessage = null"></app-alert-banner>
-
-      <!-- Search & Filters -->
-      <div class="card mb-4 shadow-sm border-0 bg-light">
-        <div class="card-body py-3">
-          <div class="row g-2 align-items-center">
-            <div class="col-12 col-md-6 col-lg-5">
-              <div class="input-group">
-                <span class="input-group-text bg-white border-end-0"><i class="bi bi-search text-muted"></i></span>
-                <input type="text" class="form-control border-start-0" placeholder="Search by supplier code or company name..."
-                       [(ngModel)]="searchKeyword" (keyup.enter)="loadSuppliers()" />
-              </div>
-            </div>
-            <div class="col-12 col-sm-6 col-md-3">
-              <select class="form-select" [(ngModel)]="statusFilter" (change)="loadSuppliers()">
-                <option value="">All Statuses</option>
-                <option value="Active">Active Only</option>
-                <option value="Inactive">Inactive Only</option>
-              </select>
-            </div>
-            <div class="col-12 col-sm-6 col-md-3 d-flex gap-2">
-              <button class="btn btn-secondary flex-grow-1" (click)="loadSuppliers()">Apply</button>
-              <button class="btn btn-outline-secondary" (click)="resetFilters()" title="Reset Filters">
-                <i class="bi bi-arrow-counterclockwise"></i>
-              </button>
-            </div>
+      <!-- Live Suppliers Chart -->
+      <div class="card shadow-sm mb-4">
+        <div class="card-header bg-white py-3 d-flex justify-content-between align-items-center">
+          <h5 class="fw-bold mb-0 text-dark">
+            <i class="bi bi-bar-chart-fill text-primary me-2"></i>Suppliers
+          </h5>
+          <span class="badge bg-light text-secondary border">By Category</span>
+        </div>
+        <div class="card-body">
+          <div class="chart-wrapper">
+            <canvas #suppliersChartCanvas></canvas>
           </div>
         </div>
       </div>
 
-      <!-- Loading State -->
-      <div *ngIf="isLoading" class="text-center py-5">
-        <div class="spinner-border text-primary" role="status"></div>
-        <p class="text-muted small mt-2">Loading supplier directory...</p>
+      <!-- Add Supplier Form -->
+      <div class="card shadow-sm mb-4">
+        <div class="card-header bg-white py-3">
+          <h5 class="fw-bold mb-0 text-dark">
+            <i class="bi bi-plus-circle-fill text-primary me-2"></i>Add New Supplier
+          </h5>
+        </div>
+        <div class="card-body">
+          <form (ngSubmit)="onAddSupplier()" #supplierForm="ngForm" class="row g-3">
+            <div class="col-12 col-md-4">
+              <label class="form-label small fw-semibold">Company Name</label>
+              <input
+                type="text"
+                name="name"
+                class="form-control form-control-sm"
+                [(ngModel)]="newSupplier.name"
+                placeholder="e.g. Bharat Forge Precision Ltd"
+                required
+              />
+            </div>
+            <div class="col-12 col-md-4">
+              <label class="form-label small fw-semibold">Contact Person</label>
+              <input
+                type="text"
+                name="contactPerson"
+                class="form-control form-control-sm"
+                [(ngModel)]="newSupplier.contactPerson"
+                placeholder="e.g. Rahul Deshpande"
+                required
+              />
+            </div>
+            <div class="col-12 col-md-4">
+              <label class="form-label small fw-semibold">Email</label>
+              <input
+                type="email"
+                name="email"
+                class="form-control form-control-sm"
+                [(ngModel)]="newSupplier.email"
+                placeholder="vendor@company.com"
+                required
+              />
+            </div>
+            <div class="col-6 col-md-3">
+              <label class="form-label small fw-semibold">Phone</label>
+              <input
+                type="text"
+                name="phone"
+                class="form-control form-control-sm"
+                [(ngModel)]="newSupplier.phone"
+                placeholder="+91-20-12345678"
+                required
+              />
+            </div>
+            <div class="col-6 col-md-2">
+              <label class="form-label small fw-semibold">City</label>
+              <input
+                type="text"
+                name="city"
+                class="form-control form-control-sm"
+                [(ngModel)]="newSupplier.city"
+                placeholder="Pune"
+                required
+              />
+            </div>
+            <div class="col-6 col-md-3">
+              <label class="form-label small fw-semibold">Category</label>
+              <select
+                name="category"
+                class="form-select form-select-sm"
+                [(ngModel)]="newSupplier.category"
+                required
+              >
+                <option *ngFor="let cat of categories" [value]="cat">{{ cat }}</option>
+              </select>
+            </div>
+            <div class="col-3 col-md-2">
+              <label class="form-label small fw-semibold">Rating (1-5)</label>
+              <input
+                type="number"
+                name="rating"
+                min="1"
+                max="5"
+                step="0.1"
+                class="form-control form-control-sm"
+                [(ngModel)]="newSupplier.rating"
+                required
+              />
+            </div>
+            <div class="col-3 col-md-2">
+              <label class="form-label small fw-semibold">Status</label>
+              <select
+                name="status"
+                class="form-select form-select-sm"
+                [(ngModel)]="newSupplier.status"
+                required
+              >
+                <option *ngFor="let st of statuses" [value]="st">{{ st }}</option>
+              </select>
+            </div>
+            <div class="col-12 d-flex justify-content-end">
+              <button
+                type="submit"
+                class="btn btn-primary btn-sm px-4 fw-semibold"
+                [disabled]="!supplierForm.form.valid"
+              >
+                <i class="bi bi-plus-lg me-1"></i>Add Supplier
+              </button>
+            </div>
+          </form>
+        </div>
       </div>
 
-      <!-- Suppliers Table -->
-      <div *ngIf="!isLoading" class="card shadow-sm border-0">
+      <!-- Filter & Table -->
+      <div class="card shadow-sm">
+        <div class="card-header bg-white py-3 d-flex flex-wrap justify-content-between align-items-center gap-2">
+          <h5 class="fw-bold mb-0 text-dark">Suppliers Directory</h5>
+          <div class="d-flex flex-wrap gap-2">
+            <input
+              type="text"
+              class="form-control form-control-sm w-auto"
+              placeholder="Search name or city..."
+              [(ngModel)]="searchKeyword"
+            />
+            <select class="form-select form-select-sm w-auto" [(ngModel)]="categoryFilter">
+              <option value="ALL">All Categories</option>
+              <option *ngFor="let cat of categories" [value]="cat">{{ cat }}</option>
+            </select>
+          </div>
+        </div>
         <div class="table-responsive">
           <table class="table table-hover align-middle mb-0">
             <thead class="table-light">
               <tr>
-                <th scope="col" style="width: 140px;">Code</th>
-                <th scope="col">Company Name</th>
-                <th scope="col">Contact Person</th>
-                <th scope="col">Email & Phone</th>
-                <th scope="col">City</th>
-                <th scope="col">Status</th>
-                <th scope="col" class="text-end" style="width: 200px;">Actions</th>
+                <th class="small text-uppercase text-muted">Code</th>
+                <th class="small text-uppercase text-muted">Supplier Name</th>
+                <th class="small text-uppercase text-muted">Category</th>
+                <th class="small text-uppercase text-muted">Contact</th>
+                <th class="small text-uppercase text-muted">City</th>
+                <th class="small text-uppercase text-muted text-center">Rating</th>
+                <th class="small text-uppercase text-muted">Status</th>
+                <th class="small text-uppercase text-muted text-center">Action</th>
               </tr>
             </thead>
             <tbody>
-              <tr *ngFor="let s of suppliers">
+              <tr *ngFor="let s of filteredSuppliers">
+                <td class="fw-semibold text-primary text-nowrap">{{ s.supplierCode }}</td>
                 <td>
-                  <span class="badge bg-secondary-subtle text-dark border font-monospace">{{ s.supplierCode }}</span>
+                  <div class="fw-semibold text-dark">{{ s.name }}</div>
+                  <div class="small text-muted">{{ s.email }}</div>
                 </td>
-                <td class="fw-semibold text-dark">{{ s.companyName }}</td>
-                <td>{{ s.contactPerson || '—' }}</td>
+                <td><span class="badge bg-light text-dark border">{{ s.category }}</span></td>
                 <td>
-                  <div class="small text-truncate" style="max-width: 200px;">
-                    <i class="bi bi-envelope me-1 text-muted"></i>{{ s.email || '—' }}
-                  </div>
-                  <div class="small text-muted" *ngIf="s.phone">
-                    <i class="bi bi-telephone me-1 text-muted"></i>{{ s.phone }}
-                  </div>
+                  <div>{{ s.contactPerson }}</div>
+                  <div class="small text-muted">{{ s.phone }}</div>
                 </td>
-                <td>{{ s.city || '—' }}</td>
+                <td>{{ s.city }}</td>
+                <td class="text-center">
+                  <span class="badge bg-warning-subtle text-warning-emphasis">
+                    <i class="bi bi-star-fill me-1"></i>{{ s.rating | number:'1.1-1' }}
+                  </span>
+                </td>
                 <td>
-                  <app-status-badge [status]="s.status"></app-status-badge>
+                  <span
+                    class="badge"
+                    [ngClass]="s.status === 'Active' ? 'bg-success-subtle text-success' : 'bg-secondary-subtle text-secondary'"
+                  >
+                    {{ s.status }}
+                  </span>
                 </td>
-                <td class="text-end">
-                  <div class="btn-group btn-group-sm" role="group">
-                    <button class="btn btn-outline-info" (click)="viewDetails(s)" title="View Details">
-                      <i class="bi bi-eye"></i>
-                    </button>
-                    <button class="btn btn-outline-primary" (click)="openEditModal(s)" title="Edit Supplier">
-                      <i class="bi bi-pencil"></i>
-                    </button>
-                    <button class="btn btn-outline-warning" (click)="toggleStatus(s)"
-                            [title]="s.status === 'Active' ? 'Deactivate Supplier' : 'Activate Supplier'">
-                      <i class="bi" [ngClass]="s.status === 'Active' ? 'bi-pause-circle' : 'bi-play-circle'"></i>
-                    </button>
-                    <button class="btn btn-outline-danger" (click)="promptDelete(s)" title="Delete Supplier">
-                      <i class="bi bi-trash"></i>
-                    </button>
-                  </div>
+                <td class="text-center">
+                  <button
+                    type="button"
+                    class="btn btn-outline-danger btn-sm"
+                    title="Delete supplier"
+                    (click)="deleteSupplier(s.id)"
+                  >
+                    <i class="bi bi-trash"></i>
+                  </button>
                 </td>
               </tr>
-              <!-- Empty state -->
-              <tr *ngIf="suppliers.length === 0">
-                <td colspan="7" class="text-center py-5 text-muted">
-                  <i class="bi bi-inbox fs-1 d-block mb-2 text-secondary"></i>
-                  No suppliers found matching your criteria.
-                </td>
+              <tr *ngIf="filteredSuppliers.length === 0">
+                <td colspan="8" class="text-center py-4 text-muted">No suppliers match the current filter.</td>
               </tr>
             </tbody>
           </table>
         </div>
       </div>
-
-      <!-- Add / Edit Modal -->
-      <div *ngIf="isFormModalOpen" class="modal fade show d-block" tabindex="-1" style="background: rgba(15, 23, 42, 0.65);" role="dialog">
-        <div class="modal-dialog modal-lg modal-dialog-centered">
-          <div class="modal-content border-0 shadow">
-            <div class="modal-header bg-dark-navy text-white">
-              <h5 class="modal-title d-flex align-items-center gap-2">
-                <i class="bi" [ngClass]="isEditing ? 'bi-pencil-square' : 'bi-plus-circle'"></i>
-                {{ isEditing ? 'Edit Supplier' : 'Register New Supplier' }}
-              </h5>
-              <button type="button" class="btn-close btn-close-white" (click)="closeFormModal()"></button>
-            </div>
-            <form [formGroup]="supplierForm" (ngSubmit)="saveSupplier()">
-              <div class="modal-body py-4">
-                <div class="row g-3">
-                  <div class="col-md-6">
-                    <label class="form-label small fw-semibold">Supplier Code <span class="text-danger">*</span></label>
-                    <input type="text" class="form-control" formControlName="supplierCode" placeholder="e.g. SUP-1001"
-                           [class.is-invalid]="f['supplierCode'].touched && f['supplierCode'].invalid" />
-                    <div class="invalid-feedback" *ngIf="f['supplierCode'].errors?.['required']">Supplier code is required.</div>
-                  </div>
-                  <div class="col-md-6">
-                    <label class="form-label small fw-semibold">Company Name <span class="text-danger">*</span></label>
-                    <input type="text" class="form-control" formControlName="companyName" placeholder="e.g. Tata Steel Ltd"
-                           [class.is-invalid]="f['companyName'].touched && f['companyName'].invalid" />
-                    <div class="invalid-feedback" *ngIf="f['companyName'].errors?.['required']">Company name is required.</div>
-                  </div>
-                  <div class="col-md-6">
-                    <label class="form-label small fw-semibold">Contact Person</label>
-                    <input type="text" class="form-control" formControlName="contactPerson" placeholder="Full name" />
-                  </div>
-                  <div class="col-md-6">
-                    <label class="form-label small fw-semibold">Email</label>
-                    <input type="email" class="form-control" formControlName="email" placeholder="contact@vendor.com"
-                           [class.is-invalid]="f['email'].touched && f['email'].invalid" />
-                    <div class="invalid-feedback" *ngIf="f['email'].errors?.['email']">Enter a valid email address.</div>
-                  </div>
-                  <div class="col-md-6">
-                    <label class="form-label small fw-semibold">Phone</label>
-                    <input type="text" class="form-control" formControlName="phone" placeholder="+91-..." />
-                  </div>
-                  <div class="col-md-6">
-                    <label class="form-label small fw-semibold">City</label>
-                    <input type="text" class="form-control" formControlName="city" placeholder="City name" />
-                  </div>
-                  <div class="col-12">
-                    <label class="form-label small fw-semibold">Office Address</label>
-                    <textarea class="form-control" rows="2" formControlName="address" placeholder="Physical street address"></textarea>
-                  </div>
-                  <div class="col-md-6">
-                    <label class="form-label small fw-semibold">Status</label>
-                    <select class="form-select" formControlName="status">
-                      <option value="Active">Active</option>
-                      <option value="Inactive">Inactive</option>
-                    </select>
-                  </div>
-                </div>
-              </div>
-              <div class="modal-footer bg-light">
-                <button type="button" class="btn btn-secondary" (click)="closeFormModal()">Cancel</button>
-                <button type="submit" class="btn btn-primary" [disabled]="supplierForm.invalid || isSaving">
-                  <span *ngIf="isSaving" class="spinner-border spinner-border-sm me-1"></span>
-                  {{ isEditing ? 'Save Changes' : 'Create Supplier' }}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      </div>
-
-      <!-- Detail Modal -->
-      <div *ngIf="selectedSupplier" class="modal fade show d-block" tabindex="-1" style="background: rgba(15, 23, 42, 0.65);" role="dialog">
-        <div class="modal-dialog modal-dialog-centered">
-          <div class="modal-content border-0 shadow">
-            <div class="modal-header bg-light">
-              <h5 class="modal-title fw-bold text-dark">Supplier Details</h5>
-              <button type="button" class="btn-close" (click)="selectedSupplier = null"></button>
-            </div>
-            <div class="modal-body py-4">
-              <div class="d-flex justify-content-between align-items-center mb-3">
-                <span class="badge bg-secondary font-monospace fs-6">{{ selectedSupplier.supplierCode }}</span>
-                <app-status-badge [status]="selectedSupplier.status"></app-status-badge>
-              </div>
-              <h4 class="fw-bold mb-3">{{ selectedSupplier.companyName }}</h4>
-              <ul class="list-group list-group-flush small">
-                <li class="list-group-item d-flex justify-content-between px-0">
-                  <span class="text-muted">Contact Person:</span>
-                  <span class="fw-semibold">{{ selectedSupplier.contactPerson || '—' }}</span>
-                </li>
-                <li class="list-group-item d-flex justify-content-between px-0">
-                  <span class="text-muted">Email:</span>
-                  <span class="fw-semibold">{{ selectedSupplier.email || '—' }}</span>
-                </li>
-                <li class="list-group-item d-flex justify-content-between px-0">
-                  <span class="text-muted">Phone:</span>
-                  <span class="fw-semibold">{{ selectedSupplier.phone || '—' }}</span>
-                </li>
-                <li class="list-group-item d-flex justify-content-between px-0">
-                  <span class="text-muted">City:</span>
-                  <span class="fw-semibold">{{ selectedSupplier.city || '—' }}</span>
-                </li>
-                <li class="list-group-item d-flex justify-content-between px-0">
-                  <span class="text-muted">Address:</span>
-                  <span class="fw-semibold text-end" style="max-width: 60%;">{{ selectedSupplier.address || '—' }}</span>
-                </li>
-              </ul>
-            </div>
-            <div class="modal-footer bg-light">
-              <button type="button" class="btn btn-secondary btn-sm" (click)="selectedSupplier = null">Close</button>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <!-- Delete Confirmation Dialog -->
-      <app-confirm-dialog
-        [isOpen]="isDeleteDialogOpen"
-        [title]="'Delete Supplier'"
-        [message]="deleteConfirmMessage"
-        [confirmText]="'Delete Supplier'"
-        [isDanger]="true"
-        (confirm)="confirmDelete()"
-        (cancel)="isDeleteDialogOpen = false">
-      </app-confirm-dialog>
     </div>
-  `
+  `,
+  styles: [`
+    .chart-wrapper { position: relative; height: 260px; width: 100%; }
+  `]
 })
-export class SupplierListComponent implements OnInit {
-  suppliers: Supplier[] = [];
+export class SupplierListComponent implements OnInit, AfterViewInit, OnDestroy {
+  @ViewChild('suppliersChartCanvas') chartCanvas?: ElementRef<HTMLCanvasElement>;
+
+  suppliers: LocalSupplier[] = [];
   searchKeyword = '';
-  statusFilter = '';
-  isLoading = false;
-  isSaving = false;
+  categoryFilter: 'ALL' | ProcurementCategory = 'ALL';
 
-  successMessage: string | null = null;
-  errorMessage: string | null = null;
+  readonly categories = PROCUREMENT_CATEGORIES;
+  readonly statuses: SupplierStatus[] = ['Active', 'Inactive'];
+  newSupplier: NewSupplierInput = this.createEmptyForm();
 
-  // Modals
-  isFormModalOpen = false;
-  isEditing = false;
-  currentSupplierId: number | null = null;
-  selectedSupplier: Supplier | null = null;
-
-  // Delete dialog
-  isDeleteDialogOpen = false;
-  supplierToDelete: Supplier | null = null;
-
-  supplierForm: FormGroup;
-
-  get deleteConfirmMessage(): string {
-    const name = this.supplierToDelete?.companyName || '';
-    return `Are you sure you want to delete supplier '${name}'? If this supplier is linked to quotations or orders, deletion will be blocked.`;
-  }
+  private subscription?: Subscription;
+  private chart?: Chart;
+  private viewInitialized = false;
 
   constructor(
-    private supplierService: SupplierService,
-    private fb: FormBuilder,
+    private localProcurementService: LocalProcurementService,
     private cdr: ChangeDetectorRef
-  ) {
-    this.supplierForm = this.fb.group({
-      supplierCode: ['', Validators.required],
-      companyName: ['', Validators.required],
-      contactPerson: [''],
-      email: ['', Validators.email],
-      phone: [''],
-      address: [''],
-      city: [''],
-      status: ['Active', Validators.required]
+  ) {}
+
+  get filteredSuppliers(): LocalSupplier[] {
+    const q = this.searchKeyword.trim().toLowerCase();
+    return this.suppliers.filter((s) => {
+      const matchesCat = this.categoryFilter === 'ALL' || s.category === this.categoryFilter;
+      const matchesQuery =
+        !q ||
+        s.name.toLowerCase().includes(q) ||
+        s.city.toLowerCase().includes(q) ||
+        s.supplierCode.toLowerCase().includes(q);
+      return matchesCat && matchesQuery;
     });
   }
-
-  get f() { return this.supplierForm.controls; }
 
   ngOnInit(): void {
-    this.loadSuppliers();
-  }
-
-  loadSuppliers(): void {
-    this.isLoading = true;
-    this.supplierService.getSuppliers(this.searchKeyword, this.statusFilter).subscribe({
-      next: (data) => {
-        this.suppliers = data;
-        this.isLoading = false;
-        this.cdr.detectChanges();
-      },
-      error: (err) => {
-        this.errorMessage = err.error?.message || 'Failed to load suppliers.';
-        this.isLoading = false;
-        this.cdr.detectChanges();
+    this.subscription = this.localProcurementService.suppliers$.subscribe((items) => {
+      this.suppliers = items;
+      if (this.viewInitialized) {
+        this.renderChart();
       }
+      this.cdr.markForCheck();
     });
   }
 
-  resetFilters(): void {
-    this.searchKeyword = '';
-    this.statusFilter = '';
-    this.loadSuppliers();
+  ngAfterViewInit(): void {
+    this.viewInitialized = true;
+    this.renderChart();
   }
 
-  openAddModal(): void {
-    this.isEditing = false;
-    this.currentSupplierId = null;
-    this.supplierForm.reset({ status: 'Active' });
-    this.isFormModalOpen = true;
+  ngOnDestroy(): void {
+    this.subscription?.unsubscribe();
+    this.chart?.destroy();
   }
 
-  openEditModal(s: Supplier): void {
-    this.isEditing = true;
-    this.currentSupplierId = s.supplierId || null;
-    this.supplierForm.patchValue({
-      supplierCode: s.supplierCode,
-      companyName: s.companyName,
-      contactPerson: s.contactPerson || '',
-      email: s.email || '',
-      phone: s.phone || '',
-      address: s.address || '',
-      city: s.city || '',
-      status: s.status || 'Active'
-    });
-    this.isFormModalOpen = true;
-  }
-
-  closeFormModal(): void {
-    this.isFormModalOpen = false;
-  }
-
-  saveSupplier(): void {
-    if (this.supplierForm.invalid) return;
-
-    this.isSaving = true;
-    this.errorMessage = null;
-    this.successMessage = null;
-
-    const payload: Supplier = this.supplierForm.value;
-
-    if (this.isEditing && this.currentSupplierId) {
-      this.supplierService.updateSupplier(this.currentSupplierId, payload).subscribe({
-        next: (updated) => {
-          this.successMessage = `Supplier '${updated.companyName}' updated successfully.`;
-          this.isSaving = false;
-          this.closeFormModal();
-          this.loadSuppliers();
-        },
-        error: (err) => {
-          this.errorMessage = err.error?.message || 'Failed to update supplier.';
-          this.isSaving = false;
-        }
-      });
-    } else {
-      this.supplierService.createSupplier(payload).subscribe({
-        next: (created) => {
-          this.successMessage = `Supplier '${created.companyName}' registered successfully.`;
-          this.isSaving = false;
-          this.closeFormModal();
-          this.loadSuppliers();
-        },
-        error: (err) => {
-          this.errorMessage = err.error?.message || 'Failed to register supplier.';
-          this.isSaving = false;
-        }
-      });
+  onAddSupplier(): void {
+    if (!this.newSupplier.name.trim()) {
+      return;
     }
+    this.localProcurementService.addSupplier(this.newSupplier);
+    this.newSupplier = this.createEmptyForm();
   }
 
-  toggleStatus(s: Supplier): void {
-    if (!s.supplierId) return;
-    const newStatus = s.status === 'Active' ? 'Inactive' : 'Active';
-    this.supplierService.updateStatus(s.supplierId, newStatus).subscribe({
-      next: (res) => {
-        s.status = res.status;
-        this.successMessage = `Supplier status updated to ${res.status}.`;
+  deleteSupplier(id: number): void {
+    this.localProcurementService.deleteSupplier(id);
+  }
+
+  private createEmptyForm(): NewSupplierInput {
+    return {
+      name: '',
+      contactPerson: '',
+      email: '',
+      phone: '',
+      city: '',
+      rating: 4.5,
+      category: 'Mechanical',
+      status: 'Active'
+    };
+  }
+
+  private renderChart(): void {
+    const canvas = this.chartCanvas?.nativeElement;
+    if (!canvas) {
+      return;
+    }
+
+    const counts = this.categories.map(
+      (cat) => this.suppliers.filter((s) => s.category === cat).length
+    );
+
+    if (this.chart) {
+      this.chart.data.labels = this.categories;
+      this.chart.data.datasets[0].data = counts;
+      this.chart.update();
+      return;
+    }
+
+    this.chart = new Chart(canvas, {
+      type: 'bar',
+      data: {
+        labels: this.categories,
+        datasets: [
+          {
+            label: 'Suppliers',
+            data: counts,
+            backgroundColor: ['#1e3a8a', '#0284c7', '#0d9488', '#d97706', '#7c3aed'],
+            borderRadius: 6
+          }
+        ]
       },
-      error: (err) => {
-        this.errorMessage = err.error?.message || 'Failed to update status.';
-      }
-    });
-  }
-
-  viewDetails(s: Supplier): void {
-    this.selectedSupplier = s;
-  }
-
-  promptDelete(s: Supplier): void {
-    this.supplierToDelete = s;
-    this.isDeleteDialogOpen = true;
-  }
-
-  confirmDelete(): void {
-    if (!this.supplierToDelete?.supplierId) return;
-
-    const id = this.supplierToDelete.supplierId;
-    const name = this.supplierToDelete.companyName;
-
-    this.isDeleteDialogOpen = false;
-    this.supplierService.deleteSupplier(id).subscribe({
-      next: () => {
-        this.successMessage = `Supplier '${name}' was deleted successfully.`;
-        this.loadSuppliers();
-      },
-      error: (err) => {
-        // Displays exact business rule message from backend
-        this.errorMessage = err.error?.message || 'Cannot delete supplier.';
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        plugins: { legend: { display: false } },
+        scales: {
+          y: { beginAtZero: true, ticks: { stepSize: 1 } }
+        }
       }
     });
   }

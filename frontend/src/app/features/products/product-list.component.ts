@@ -1,375 +1,342 @@
-import { Component, OnInit, ChangeDetectorRef } from '@angular/core';
+import {
+  AfterViewInit,
+  ChangeDetectorRef,
+  Component,
+  ElementRef,
+  OnDestroy,
+  OnInit,
+  ViewChild
+} from '@angular/core';
 import { CommonModule } from '@angular/common';
-import { FormBuilder, FormGroup, FormsModule, ReactiveFormsModule, Validators } from '@angular/forms';
-import { ProductService } from '../../core/services/product.service';
-import { Product } from '../../core/models/product.model';
-import { AlertBannerComponent } from '../../shared/components/alert-banner/alert-banner.component';
-import { ConfirmDialogComponent } from '../../shared/components/confirm-dialog/confirm-dialog.component';
+import { FormsModule } from '@angular/forms';
+import { Chart, registerables } from 'chart.js';
+import { Subscription } from 'rxjs';
+import {
+  LocalProcurementService,
+  LocalProduct,
+  NewProductInput,
+  PROCUREMENT_CATEGORIES,
+  ProcurementCategory
+} from '../../core/services/local-procurement.service';
+
+Chart.register(...registerables);
 
 @Component({
   selector: 'app-product-list',
   standalone: true,
-  imports: [CommonModule, FormsModule, ReactiveFormsModule, AlertBannerComponent, ConfirmDialogComponent],
+  imports: [CommonModule, FormsModule],
   template: `
     <div class="products-container">
-      <!-- Title & Action Bar -->
-      <div class="d-flex flex-wrap justify-content-between align-items-center mb-4 pb-2 border-bottom gap-2">
+      <!-- Header -->
+      <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-4 pb-2 border-bottom">
         <div>
           <h2 class="h3 fw-bold text-dark mb-1">
-            <i class="bi bi-boxes text-primary me-2"></i>Product Catalog
+            <i class="bi bi-boxes text-primary me-2"></i>Products
           </h2>
-          <p class="text-muted small mb-0">Maintain standard items, specifications, units of measure, and benchmark pricing.</p>
+          <p class="text-muted small mb-0">
+            Maintain product SKUs, stock quantities, reorder thresholds, and unit pricing in localStorage.
+          </p>
         </div>
-        <button class="btn btn-primary d-flex align-items-center gap-2 shadow-sm" (click)="openAddModal()">
-          <i class="bi bi-plus-circle-fill"></i> Add New Product
-        </button>
+        <span class="badge bg-primary-subtle text-primary fs-6">{{ products.length }} Products</span>
       </div>
 
-      <!-- Notification Alerts -->
-      <app-alert-banner [message]="successMessage" type="success" (dismiss)="successMessage = null"></app-alert-banner>
-      <app-alert-banner [message]="errorMessage" type="error" (dismiss)="errorMessage = null"></app-alert-banner>
-
-      <!-- Search & Filters -->
-      <div class="card mb-4 shadow-sm border-0 bg-light">
-        <div class="card-body py-3">
-          <div class="row g-2 align-items-center">
-            <div class="col-12 col-md-6 col-lg-5">
-              <div class="input-group">
-                <span class="input-group-text bg-white border-end-0"><i class="bi bi-search text-muted"></i></span>
-                <input type="text" class="form-control border-start-0" placeholder="Search by SKU or product name..."
-                       [(ngModel)]="searchKeyword" (keyup.enter)="loadProducts()" />
-              </div>
-            </div>
-            <div class="col-12 col-sm-6 col-md-3">
-              <select class="form-select" [(ngModel)]="activeFilter" (change)="loadProducts()">
-                <option value="">All Catalog</option>
-                <option value="true">Active Only</option>
-                <option value="false">Inactive Only</option>
-              </select>
-            </div>
-            <div class="col-12 col-sm-6 col-md-3 d-flex gap-2">
-              <button class="btn btn-secondary flex-grow-1" (click)="loadProducts()">Apply</button>
-              <button class="btn btn-outline-secondary" (click)="resetFilters()" title="Reset Filters">
-                <i class="bi bi-arrow-counterclockwise"></i>
-              </button>
-            </div>
+      <!-- Live Products Chart -->
+      <div class="card shadow-sm mb-4">
+        <div class="card-header bg-white py-3 d-flex justify-content-between align-items-center">
+          <h5 class="fw-bold mb-0 text-dark">
+            <i class="bi bi-bar-chart-fill text-primary me-2"></i>Products
+          </h5>
+          <span class="badge bg-light text-secondary border">Stock Quantity by Category</span>
+        </div>
+        <div class="card-body">
+          <div class="chart-wrapper">
+            <canvas #productsChartCanvas></canvas>
           </div>
         </div>
       </div>
 
-      <!-- Loading State -->
-      <div *ngIf="isLoading" class="text-center py-5">
-        <div class="spinner-border text-primary" role="status"></div>
-        <p class="text-muted small mt-2">Loading product catalog...</p>
+      <!-- Add Product Form -->
+      <div class="card shadow-sm mb-4">
+        <div class="card-header bg-white py-3">
+          <h5 class="fw-bold mb-0 text-dark">
+            <i class="bi bi-plus-circle-fill text-primary me-2"></i>Add New Product
+          </h5>
+        </div>
+        <div class="card-body">
+          <form (ngSubmit)="onAddProduct()" #productForm="ngForm" class="row g-3">
+            <div class="col-6 col-md-3">
+              <label class="form-label small fw-semibold">SKU</label>
+              <input
+                type="text"
+                name="sku"
+                class="form-control form-control-sm"
+                [(ngModel)]="newProduct.sku"
+                placeholder="PRD-MEC-005"
+                required
+              />
+            </div>
+            <div class="col-12 col-md-5">
+              <label class="form-label small fw-semibold">Product Name</label>
+              <input
+                type="text"
+                name="name"
+                class="form-control form-control-sm"
+                [(ngModel)]="newProduct.name"
+                placeholder="e.g. Precision Servo Coupling"
+                required
+              />
+            </div>
+            <div class="col-6 col-md-4">
+              <label class="form-label small fw-semibold">Category</label>
+              <select
+                name="category"
+                class="form-select form-select-sm"
+                [(ngModel)]="newProduct.category"
+                required
+              >
+                <option *ngFor="let cat of categories" [value]="cat">{{ cat }}</option>
+              </select>
+            </div>
+            <div class="col-6 col-md-3">
+              <label class="form-label small fw-semibold">Unit Price (₹)</label>
+              <input
+                type="number"
+                name="unitPrice"
+                min="0"
+                step="0.01"
+                class="form-control form-control-sm"
+                [(ngModel)]="newProduct.unitPrice"
+                required
+              />
+            </div>
+            <div class="col-6 col-md-3">
+              <label class="form-label small fw-semibold">Stock Quantity</label>
+              <input
+                type="number"
+                name="stockQuantity"
+                min="0"
+                class="form-control form-control-sm"
+                [(ngModel)]="newProduct.stockQuantity"
+                required
+              />
+            </div>
+            <div class="col-6 col-md-3">
+              <label class="form-label small fw-semibold">Reorder Level</label>
+              <input
+                type="number"
+                name="reorderLevel"
+                min="0"
+                class="form-control form-control-sm"
+                [(ngModel)]="newProduct.reorderLevel"
+                required
+              />
+            </div>
+            <div class="col-6 col-md-3">
+              <label class="form-label small fw-semibold">Unit</label>
+              <input
+                type="text"
+                name="unit"
+                class="form-control form-control-sm"
+                [(ngModel)]="newProduct.unit"
+                placeholder="PCS / TON / BOX"
+                required
+              />
+            </div>
+            <div class="col-12 d-flex justify-content-end">
+              <button
+                type="submit"
+                class="btn btn-primary btn-sm px-4 fw-semibold"
+                [disabled]="!productForm.form.valid"
+              >
+                <i class="bi bi-plus-lg me-1"></i>Add Product
+              </button>
+            </div>
+          </form>
+        </div>
       </div>
 
-      <!-- Products Table -->
-      <div *ngIf="!isLoading" class="card shadow-sm border-0">
+      <!-- Filter & Table -->
+      <div class="card shadow-sm">
+        <div class="card-header bg-white py-3 d-flex flex-wrap justify-content-between align-items-center gap-2">
+          <h5 class="fw-bold mb-0 text-dark">Product Catalog</h5>
+          <div class="d-flex flex-wrap gap-2">
+            <input
+              type="text"
+              class="form-control form-control-sm w-auto"
+              placeholder="Search SKU or name..."
+              [(ngModel)]="searchKeyword"
+            />
+            <select class="form-select form-select-sm w-auto" [(ngModel)]="categoryFilter">
+              <option value="ALL">All Categories</option>
+              <option *ngFor="let cat of categories" [value]="cat">{{ cat }}</option>
+            </select>
+          </div>
+        </div>
         <div class="table-responsive">
           <table class="table table-hover align-middle mb-0">
             <thead class="table-light">
               <tr>
-                <th scope="col" style="width: 150px;">SKU</th>
-                <th scope="col">Product Name & Description</th>
-                <th scope="col">Unit</th>
-                <th scope="col" class="text-end">Standard Price</th>
-                <th scope="col" class="text-center">Status</th>
-                <th scope="col" class="text-end" style="width: 160px;">Actions</th>
+                <th class="small text-uppercase text-muted">SKU</th>
+                <th class="small text-uppercase text-muted">Product Name</th>
+                <th class="small text-uppercase text-muted">Category</th>
+                <th class="small text-uppercase text-muted text-end">Unit Price</th>
+                <th class="small text-uppercase text-muted text-end">Stock Qty</th>
+                <th class="small text-uppercase text-muted text-end">Reorder Level</th>
+                <th class="small text-uppercase text-muted">Unit</th>
+                <th class="small text-uppercase text-muted text-center">Action</th>
               </tr>
             </thead>
             <tbody>
-              <tr *ngFor="let p of products">
-                <td>
-                  <span class="badge bg-secondary-subtle text-dark border font-monospace">{{ p.sku }}</span>
-                </td>
-                <td>
-                  <div class="fw-semibold text-dark">{{ p.productName }}</div>
-                  <small class="text-muted text-truncate d-block" style="max-width: 350px;">
-                    {{ p.description || 'No description provided' }}
-                  </small>
-                </td>
-                <td>
-                  <span class="badge bg-light text-dark border">{{ p.unit || 'PCS' }}</span>
-                </td>
-                <td class="text-end font-monospace fw-bold text-dark">
-                  ₹{{ p.standardPrice | number:'1.2-2' }}
-                </td>
-                <td class="text-center">
-                  <span class="badge" [ngClass]="p.active ? 'bg-success text-white' : 'bg-danger text-white'">
-                    <i class="bi me-1" [ngClass]="p.active ? 'bi-check-circle-fill' : 'bi-x-circle-fill'"></i>
-                    {{ p.active ? 'Active' : 'Inactive' }}
+              <tr *ngFor="let p of filteredProducts">
+                <td class="fw-semibold text-primary text-nowrap">{{ p.sku }}</td>
+                <td class="fw-semibold text-dark">{{ p.name }}</td>
+                <td><span class="badge bg-light text-dark border">{{ p.category }}</span></td>
+                <td class="text-end text-nowrap">₹{{ p.unitPrice | number:'1.2-2' }}</td>
+                <td class="text-end">
+                  <span
+                    class="badge"
+                    [ngClass]="p.stockQuantity <= p.reorderLevel ? 'bg-danger-subtle text-danger' : 'bg-success-subtle text-success'"
+                  >
+                    {{ p.stockQuantity }}
                   </span>
                 </td>
-                <td class="text-end">
-                  <div class="btn-group btn-group-sm" role="group">
-                    <button class="btn btn-outline-primary" (click)="openEditModal(p)" title="Edit Product">
-                      <i class="bi bi-pencil"></i>
-                    </button>
-                    <button class="btn btn-outline-warning" (click)="toggleActive(p)"
-                            [title]="p.active ? 'Deactivate Product' : 'Activate Product'">
-                      <i class="bi" [ngClass]="p.active ? 'bi-pause-circle' : 'bi-play-circle'"></i>
-                    </button>
-                    <button class="btn btn-outline-danger" (click)="promptDelete(p)" title="Delete Product">
-                      <i class="bi bi-trash"></i>
-                    </button>
-                  </div>
+                <td class="text-end text-muted">{{ p.reorderLevel }}</td>
+                <td>{{ p.unit }}</td>
+                <td class="text-center">
+                  <button
+                    type="button"
+                    class="btn btn-outline-danger btn-sm"
+                    title="Delete product"
+                    (click)="deleteProduct(p.id)"
+                  >
+                    <i class="bi bi-trash"></i>
+                  </button>
                 </td>
               </tr>
-              <!-- Empty state -->
-              <tr *ngIf="products.length === 0">
-                <td colspan="6" class="text-center py-5 text-muted">
-                  <i class="bi bi-inbox fs-1 d-block mb-2 text-secondary"></i>
-                  No products found matching your criteria.
-                </td>
+              <tr *ngIf="filteredProducts.length === 0">
+                <td colspan="8" class="text-center py-4 text-muted">No products match the current filter.</td>
               </tr>
             </tbody>
           </table>
         </div>
       </div>
-
-      <!-- Add / Edit Modal -->
-      <div *ngIf="isFormModalOpen" class="modal fade show d-block" tabindex="-1" style="background: rgba(15, 23, 42, 0.65);" role="dialog">
-        <div class="modal-dialog modal-lg modal-dialog-centered">
-          <div class="modal-content border-0 shadow">
-            <div class="modal-header bg-dark-navy text-white">
-              <h5 class="modal-title d-flex align-items-center gap-2">
-                <i class="bi" [ngClass]="isEditing ? 'bi-pencil-square' : 'bi-plus-circle'"></i>
-                {{ isEditing ? 'Edit Product' : 'Add New Product' }}
-              </h5>
-              <button type="button" class="btn-close btn-close-white" (click)="closeFormModal()"></button>
-            </div>
-            <form [formGroup]="productForm" (ngSubmit)="saveProduct()">
-              <div class="modal-body py-4">
-                <div class="row g-3">
-                  <div class="col-md-6">
-                    <label class="form-label small fw-semibold">SKU Code <span class="text-danger">*</span></label>
-                    <input type="text" class="form-control" formControlName="sku" placeholder="e.g. PRD-HYD-001"
-                           [class.is-invalid]="f['sku'].touched && f['sku'].invalid" />
-                    <div class="invalid-feedback" *ngIf="f['sku'].errors?.['required']">Product SKU is required.</div>
-                  </div>
-                  <div class="col-md-6">
-                    <label class="form-label small fw-semibold">Product Name <span class="text-danger">*</span></label>
-                    <input type="text" class="form-control" formControlName="productName" placeholder="e.g. Hydraulic Control Valve"
-                           [class.is-invalid]="f['productName'].touched && f['productName'].invalid" />
-                    <div class="invalid-feedback" *ngIf="f['productName'].errors?.['required']">Product name is required.</div>
-                  </div>
-                  <div class="col-md-6">
-                    <label class="form-label small fw-semibold">Unit of Measure</label>
-                    <input type="text" class="form-control" formControlName="unit" placeholder="e.g. PCS, SET, KG, TON, BOX" />
-                  </div>
-                  <div class="col-md-6">
-                    <label class="form-label small fw-semibold">Standard Benchmark Price (₹) <span class="text-danger">*</span></label>
-                    <input type="number" step="0.01" min="0" class="form-control" formControlName="standardPrice" placeholder="0.00"
-                           [class.is-invalid]="f['standardPrice'].touched && f['standardPrice'].invalid" />
-                    <div class="invalid-feedback" *ngIf="f['standardPrice'].errors?.['required']">Standard price is required.</div>
-                    <div class="invalid-feedback" *ngIf="f['standardPrice'].errors?.['min']">Price cannot be negative.</div>
-                  </div>
-                  <div class="col-12">
-                    <label class="form-label small fw-semibold">Product Description</label>
-                    <textarea class="form-control" rows="3" formControlName="description" placeholder="Technical specifications or application details"></textarea>
-                  </div>
-                  <div class="col-12">
-                    <div class="form-check form-switch mt-2">
-                      <input class="form-check-input" type="checkbox" id="activeSwitch" formControlName="active">
-                      <label class="form-check-label small fw-semibold" for="activeSwitch">Mark product as active for requisitions</label>
-                    </div>
-                  </div>
-                </div>
-              </div>
-              <div class="modal-footer bg-light">
-                <button type="button" class="btn btn-secondary" (click)="closeFormModal()">Cancel</button>
-                <button type="submit" class="btn btn-primary" [disabled]="productForm.invalid || isSaving">
-                  <span *ngIf="isSaving" class="spinner-border spinner-border-sm me-1"></span>
-                  {{ isEditing ? 'Save Changes' : 'Create Product' }}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      </div>
-
-      <!-- Delete Confirmation Dialog -->
-      <app-confirm-dialog
-        [isOpen]="isDeleteDialogOpen"
-        [title]="'Delete Product'"
-        [message]="deleteConfirmMessage"
-        [confirmText]="'Delete Product'"
-        [isDanger]="true"
-        (confirm)="confirmDelete()"
-        (cancel)="isDeleteDialogOpen = false">
-      </app-confirm-dialog>
     </div>
-  `
+  `,
+  styles: [`
+    .chart-wrapper { position: relative; height: 260px; width: 100%; }
+  `]
 })
-export class ProductListComponent implements OnInit {
-  products: Product[] = [];
+export class ProductListComponent implements OnInit, AfterViewInit, OnDestroy {
+  @ViewChild('productsChartCanvas') chartCanvas?: ElementRef<HTMLCanvasElement>;
+
+  products: LocalProduct[] = [];
   searchKeyword = '';
-  activeFilter = '';
-  isLoading = false;
-  isSaving = false;
+  categoryFilter: 'ALL' | ProcurementCategory = 'ALL';
 
-  successMessage: string | null = null;
-  errorMessage: string | null = null;
+  readonly categories = PROCUREMENT_CATEGORIES;
+  newProduct: NewProductInput = this.createEmptyForm();
 
-  // Form Modal
-  isFormModalOpen = false;
-  isEditing = false;
-  currentProductId: number | null = null;
-
-  // Delete dialog
-  isDeleteDialogOpen = false;
-  productToDelete: Product | null = null;
-
-  productForm: FormGroup;
-
-  get deleteConfirmMessage(): string {
-    const name = this.productToDelete?.productName || '';
-    const sku = this.productToDelete?.sku || '';
-    return `Are you sure you want to delete product '${name}' (SKU: ${sku})?`;
-  }
+  private subscription?: Subscription;
+  private chart?: Chart;
+  private viewInitialized = false;
 
   constructor(
-    private productService: ProductService,
-    private fb: FormBuilder,
+    private localProcurementService: LocalProcurementService,
     private cdr: ChangeDetectorRef
-  ) {
-    this.productForm = this.fb.group({
-      sku: ['', Validators.required],
-      productName: ['', Validators.required],
-      description: [''],
-      unit: ['PCS'],
-      standardPrice: [0, [Validators.required, Validators.min(0)]],
-      active: [true]
+  ) {}
+
+  get filteredProducts(): LocalProduct[] {
+    const q = this.searchKeyword.trim().toLowerCase();
+    return this.products.filter((p) => {
+      const matchesCat = this.categoryFilter === 'ALL' || p.category === this.categoryFilter;
+      const matchesQuery =
+        !q || p.name.toLowerCase().includes(q) || p.sku.toLowerCase().includes(q);
+      return matchesCat && matchesQuery;
     });
   }
-
-  get f() { return this.productForm.controls; }
 
   ngOnInit(): void {
-    this.loadProducts();
-  }
-
-  loadProducts(): void {
-    this.isLoading = true;
-    let activeBool: boolean | undefined = undefined;
-    if (this.activeFilter === 'true') activeBool = true;
-    if (this.activeFilter === 'false') activeBool = false;
-
-    this.productService.getProducts(this.searchKeyword, activeBool).subscribe({
-      next: (data) => {
-        this.products = data;
-        this.isLoading = false;
-        this.cdr.detectChanges();
-      },
-      error: (err) => {
-        this.errorMessage = err.error?.message || 'Failed to load products.';
-        this.isLoading = false;
-        this.cdr.detectChanges();
+    this.subscription = this.localProcurementService.products$.subscribe((items) => {
+      this.products = items;
+      if (this.viewInitialized) {
+        this.renderChart();
       }
+      this.cdr.markForCheck();
     });
   }
 
-  resetFilters(): void {
-    this.searchKeyword = '';
-    this.activeFilter = '';
-    this.loadProducts();
+  ngAfterViewInit(): void {
+    this.viewInitialized = true;
+    this.renderChart();
   }
 
-  openAddModal(): void {
-    this.isEditing = false;
-    this.currentProductId = null;
-    this.productForm.reset({ unit: 'PCS', standardPrice: 0, active: true });
-    this.isFormModalOpen = true;
+  ngOnDestroy(): void {
+    this.subscription?.unsubscribe();
+    this.chart?.destroy();
   }
 
-  openEditModal(p: Product): void {
-    this.isEditing = true;
-    this.currentProductId = p.productId || null;
-    this.productForm.patchValue({
-      sku: p.sku,
-      productName: p.productName,
-      description: p.description || '',
-      unit: p.unit || 'PCS',
-      standardPrice: p.standardPrice,
-      active: p.active !== undefined ? p.active : true
-    });
-    this.isFormModalOpen = true;
-  }
-
-  closeFormModal(): void {
-    this.isFormModalOpen = false;
-  }
-
-  saveProduct(): void {
-    if (this.productForm.invalid) return;
-
-    this.isSaving = true;
-    this.errorMessage = null;
-    this.successMessage = null;
-
-    const payload: Product = this.productForm.value;
-
-    if (this.isEditing && this.currentProductId) {
-      this.productService.updateProduct(this.currentProductId, payload).subscribe({
-        next: (updated) => {
-          this.successMessage = `Product '${updated.productName}' updated successfully.`;
-          this.isSaving = false;
-          this.closeFormModal();
-          this.loadProducts();
-        },
-        error: (err) => {
-          this.errorMessage = err.error?.message || 'Failed to update product.';
-          this.isSaving = false;
-        }
-      });
-    } else {
-      this.productService.createProduct(payload).subscribe({
-        next: (created) => {
-          this.successMessage = `Product '${created.productName}' created successfully.`;
-          this.isSaving = false;
-          this.closeFormModal();
-          this.loadProducts();
-        },
-        error: (err) => {
-          this.errorMessage = err.error?.message || 'Failed to create product.';
-          this.isSaving = false;
-        }
-      });
+  onAddProduct(): void {
+    if (!this.newProduct.sku.trim() || !this.newProduct.name.trim()) {
+      return;
     }
+    this.localProcurementService.addProduct(this.newProduct);
+    this.newProduct = this.createEmptyForm();
   }
 
-  toggleActive(p: Product): void {
-    if (!p.productId) return;
-    const newActive = !p.active;
-    this.productService.updateStatus(p.productId, newActive).subscribe({
-      next: (res) => {
-        p.active = res.active;
-        this.successMessage = `Product status changed to ${res.active ? 'Active' : 'Inactive'}.`;
+  deleteProduct(id: number): void {
+    this.localProcurementService.deleteProduct(id);
+  }
+
+  private createEmptyForm(): NewProductInput {
+    return {
+      sku: '',
+      name: '',
+      category: 'Mechanical',
+      unitPrice: 500,
+      stockQuantity: 50,
+      reorderLevel: 15,
+      unit: 'PCS'
+    };
+  }
+
+  private renderChart(): void {
+    const canvas = this.chartCanvas?.nativeElement;
+    if (!canvas) {
+      return;
+    }
+
+    const stockTotals = this.categories.map((cat) =>
+      this.products
+        .filter((p) => p.category === cat)
+        .reduce((sum, p) => sum + p.stockQuantity, 0)
+    );
+
+    if (this.chart) {
+      this.chart.data.labels = this.categories;
+      this.chart.data.datasets[0].data = stockTotals;
+      this.chart.update();
+      return;
+    }
+
+    this.chart = new Chart(canvas, {
+      type: 'bar',
+      data: {
+        labels: this.categories,
+        datasets: [
+          {
+            label: 'Stock Quantity',
+            data: stockTotals,
+            backgroundColor: ['#1e3a8a', '#0284c7', '#0d9488', '#d97706', '#7c3aed'],
+            borderRadius: 6
+          }
+        ]
       },
-      error: (err) => {
-        this.errorMessage = err.error?.message || 'Failed to toggle status.';
-      }
-    });
-  }
-
-  promptDelete(p: Product): void {
-    this.productToDelete = p;
-    this.isDeleteDialogOpen = true;
-  }
-
-  confirmDelete(): void {
-    if (!this.productToDelete?.productId) return;
-    const id = this.productToDelete.productId;
-    const name = this.productToDelete.productName;
-
-    this.isDeleteDialogOpen = false;
-    this.productService.deleteProduct(id).subscribe({
-      next: () => {
-        this.successMessage = `Product '${name}' was deleted successfully.`;
-        this.loadProducts();
-      },
-      error: (err) => {
-        this.errorMessage = err.error?.message || 'Failed to delete product.';
+      options: {
+        indexAxis: 'y',
+        responsive: true,
+        maintainAspectRatio: false,
+        plugins: { legend: { display: false } },
+        scales: { x: { beginAtZero: true } }
       }
     });
   }
